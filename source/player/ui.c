@@ -238,6 +238,25 @@ static void compose_scene(uint32_t *dst,int sys)
     }
     memcpy(dst,shown==sys?showcase:shop,sizeof product);
 }
+void tv_sample(uint8_t *rgba,int w,int h,int sys)
+{
+    if(!initialize())return;
+    compose_scene(product,sys);
+    // Sample the selected console and window at game resolution. A neutral
+    // ramp and swatches make clipping and color changes easier to see.
+    static const unsigned bars[]={0xffffff,0xffdf48,0x39e4ec,0x44d680,0xe546b8,0xfd5554,0x4568e2,0x13132c};
+    int scene_h=h*5/6,crop=min(WIDTH_TV,360*w/scene_h);
+    for(int y=0;y<h;y++) for(int x=0;x<w;x++){
+        unsigned c;
+        if(y<scene_h) c=product[(y*360/scene_h)*WIDTH_TV+WIDTH_TV-crop+x*crop/w];
+        else if(y<(h+scene_h)/2) c=bars[8*x/w];
+        else c=(x*16/w)*17u*0x10101u;
+        *rgba++=(uint8_t)(c>>16);
+        *rgba++=(uint8_t)(c>>8);
+        *rgba++=(uint8_t)c;
+        *rgba++=255;
+    }
+}
 typedef struct { GpImage *image; int box; int x,y,w,h; } Print;
 static int label_region(const wchar_t *path, Print *a)
 {
@@ -612,8 +631,13 @@ static void settings_preview(const struct tv_ui *u,int sys)
        PixelFormat32bppARGB,(BYTE*)product,&frame)!=Ok)return;
     gradient(426,0,534,128,0xd8090616,0x62090616,0);
     wchar_t name[TITLE_CHARS],core[96],source[128];
-    game_title(u->games[u->index],name,1);
-    utf(u->core,core,_countof(core));
+    if(u->settings_game) {
+        game_title(u->games[u->index],name,1);
+        utf(u->core,core,_countof(core));
+    } else {
+        wcscpy(name,L"Picture preview");
+        wcscpy(core,L"Sample");
+    }
     swprintf(source,_countof(source),L"%ls   /   %ls",systems[sys],core);
     label(source,444,24,484,26,16,14,1,0,cyan);
     label(name,443,48,486,44,26,17,1,0,white);
@@ -655,36 +679,55 @@ static void settings_menu(const struct tv_ui *u,int sys)
     rect(0,95,426,382,0xf5100d19);
     gradient(426,95,54,382,0x71100d19,0x00100d19,1);
     shoulder(38,97,L"LB");shoulder(366,97,L"RB");
-    label(L"Emulation",73,86,148,40,20,18,1,1,u->settings_tab?0xffafaaba:cyan);
-    label(L"Picture",221,86,138,40,20,18,1,1,u->settings_tab?cyan:0xffafaaba);
+    static const wchar_t *tabs[]={L"Emulation",L"Picture",L"Shared TV"};
+    int tab_count=u->shared_available?3:2,tab_width=294/tab_count;
+    for(int i=0;i<tab_count;i++){
+        label(tabs[i],70+i*tab_width,86,tab_width,40,19,15,1,1,i==u->settings_tab?cyan:0xffafaaba);
+    }
     rect(38,128,358,1,0x46c3b0ce);
-    rect(u->settings_tab?239:89,126,u->settings_tab?102:116,3,cyan);
-    int count=min((int)_countof(u->settings_labels),u->settings_count);
+    rect(78+u->settings_tab*tab_width,126,tab_width-16,3,cyan);
+    int shared=u->settings_tab==TAB_SHARED;
+    int count=min(VISIBLE_ROWS,u->settings_count);
+    int first=max(0,u->settings_row-count+1);
     int step=count>6?41:52;
     for(int i=0;i<count;i++){
-        int y=136+i*step,selected=i==u->settings_row,reset=i==count-1;
+        int row=first+i;
+        int y=136+i*step,selected=row==u->settings_row,reset=!shared && row==count-1;
         if(selected){
             gradient(38,y,363,step-1,0x78cd206b,0x29582a70,1);
             rect(37,y,4,step-1,pink);
         }
         if(reset)rect(38,y-1,358,1,0x52c3b0ce);
-        label(u->settings_labels[i],49,y-1,186,step,20,16,selected,0,
+        label(u->settings_labels[row],49,y-1,186,step,20,16,selected,0,
               selected?white:reset?0xffff96c2:0xffe6dfe8);
-        label(u->settings_values[i],250,y-1,130,step,19,14,1,1,selected?cyan:white);
+        label(u->settings_values[row],250,y-1,130,step,19,14,1,1,selected?cyan:white);
         if(selected&&!reset){
             label(L"‹",231,y-3,21,step,27,24,1,1,cyan);
             label(L"›",378,y-3,21,step,27,24,1,1,cyan);
         }
     }
-    if(u->settings_game)settings_preview(u,sys);
+    if(shared){
+        int thumb=count*step*count/u->settings_count;
+        rect(410,136,3,count*step,0x404d456e);
+        rect(410,136+first*step*count/u->settings_count,3,thumb,cyan);
+    }
+    if(u->settings_game || u->settings_tab==TAB_PICTURE || shared)settings_preview(u,sys);
     settings_hint(u);
     gradient(0,464,960,13,0x00090612,0xee090612,0);
     rect(0,477,960,63,0xee090612);
-    int reset=count>0 && u->settings_row==count-1;
+    int reset=!shared && count>0 && u->settings_row==count-1;
     keycap(40,489,L"A",reset?u->settings_values[count-1]:L"Change");
     keycap(164,489,L"B",L"Back");
     label(L"D-pad",278,485,70,31,17,15,1,0,cyan);
     label(reset?L"Navigate":L"Navigate and adjust",347,485,217,31,18,15,0,0,white);
+    if(shared){
+        wchar_t pos[32];
+        swprintf(pos,_countof(pos),L"%d / %d",u->settings_row+1,u->settings_count);
+        label(L"All TV apps",701,485,127,31,17,15,1,1,pink);
+        label(pos,837,485,88,31,17,15,1,1,white);
+    } else if(u->settings_tab==TAB_PICTURE) {
+        label(L"Digamma only",772,485,164,31,17,15,1,1,cyan);
+    }
 }
 void tv_render(uint32_t *bgra,const struct tv_ui *u)
 {
@@ -694,7 +737,7 @@ void tv_render(uint32_t *bgra,const struct tv_ui *u)
     Print p={0};
     int end=395;
     if(u->page==2){
-        if(u->settings_game)memcpy(product,bgra,sizeof product);
+        if(u->settings_game || u->settings_tab!=TAB_EMULATION)memcpy(product,bgra,sizeof product);
         compose_scene(bgra,sys);
     }else if(!u->page){
         p=choose_art(u,sys);

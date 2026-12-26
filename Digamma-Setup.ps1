@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Digamma TV 0.1.5 for portable VIper with Plex6 0.2.15 or 0.2.16.
+# Digamma TV 0.1.6 for portable VIper with Plex6 0.2.15, 0.2.16 or 0.2.19.
 # Backup and restore follow the Plex6 Windows installer.
 [CmdletBinding(SupportsShouldProcess=$true)]
 param([ValidateSet('Check','Install','Restore')][string]$Action='Check')
@@ -19,6 +19,7 @@ $original=Join-Path $record $dll
 $old='1D95C698E21D478E6A20729E9723F4A9D71D59EBE2A261164CB33738C2A5E209'
 $player215='3C9CC4FA3D46F050EF23B195D97D70D3E3639714798844CFEF1725B79E5F4FFF'
 $player216='2EDE624A6A5B51371AC6874FEC7172840577A4951898377454782EDBF3B1977A'
+$player219='979F2B0BABC078D1A9D02C1DAAF4A4ADBE33DDE22B4AB1F1B598B27315B13C82'
 # Each accepted receipt must match a whole release, including unchanged files.
 $version010=@{
     'DigammaTV.exe' = '56329C6CCFA36DF2DCB09B577024F5E41B0D5FFC8A49A0926956C85718219685'
@@ -37,7 +38,14 @@ $version013=@{
 $version014=$version013.Clone()
 $version014['DigammaTV.exe']='F275DFC4E330C7BB752E8034781A122161E749CAC367D629FE8133212A874270'
 $version014[$dll]='CA501227CB0B62DBE81157AF31002985D829DF749CC50CC4086167AE35711081'
-$accepted=@{'0.1.0'=$version010;'0.1.1'=$version011;'0.1.2'=$version012;'0.1.3'=$version013;'0.1.4'=$version014}
+$version015=$version014.Clone()
+$version015['DigammaTV.asi']='266DB5117DF4A9F3F416579C1C6213B44171CB1CD7F4AAA7FC65EE2CC3A401DA'
+$version015[$dll]='C392D860D4756FAE6F124E3A81986B7B0623AD1A7DC7B85B891B0FCED3CADED3'
+$version016=$version015.Clone()
+$version016['DigammaTV.exe']='19B22BAC7CBCC417970C59637A1F07B3F1A2B675DB15FF6F732224C6671FA446'
+$version016[$dll]='7D92D9277AFA538F85B5A98B8B8A43E6BF84799D1A13C75033D1453E9F64FB85'
+$accepted=@{'0.1.0'=$version010;'0.1.1'=$version011;'0.1.2'=$version012;'0.1.3'=$version013;'0.1.4'=$version014;'0.1.5'=$version015}
+$plexReceivers=@{$player215=$old;$player216=$version015[$dll];$player219=$version016[$dll]}
 $names=@('DigammaTV.exe','DigammaTV.asi',$dll)
 $targets=@{
     'DigammaTV.exe' = (Join-Path $desktop 'DigammaTV.exe')
@@ -86,7 +94,7 @@ function Assert-Prerequisites {
         'Plex6\Plex6Prompt.exe'='538B64C3B15838B667122193C33CED9D9B9377EE30161F90D0EAC10E1FB33E3C'
     }
     foreach ($path in $known.Keys) { Assert-Digest (Join-Path $local $path) $known[$path] }
-    if ($playerHash -notin @($player215,$player216)) { throw 'Install Plex6 0.2.16 or 0.2.15 first.' }
+    if (!$plexReceivers.ContainsKey($playerHash)) { throw 'Install Plex6 0.2.19 first. Existing 0.2.15 and 0.2.16 setups are also supported.' }
     # Digamma TV never starts or replaces the desktop player. The 0.5.4 and
     # 0.5.5 desktop releases share the same library location.
     $desktopApp=Join-Path $desktop 'Digamma.exe'
@@ -131,23 +139,28 @@ $hasRecord=Test-Path -LiteralPath $record -PathType Container
 $playerHash=Read-Digest (Join-Path $local 'Plex6\Plex6.exe')
 if ($restore) {
     if (!$hasRecord) { throw "No active Digamma TV backup at $record" }
-    $hashes=Read-Manifest $receipt
     $order=@($dll,'DigammaTV.asi','DigammaTV.exe')
 } else {
     Assert-Prerequisites
-    $hashes=Read-Manifest (Join-Path $payload 'SHA256.txt')
+    if (!(Test-ManifestMatch (Read-Manifest (Join-Path $payload 'SHA256.txt')) $version016)) {
+        throw 'Expected the complete Digamma TV 0.1.6 package. Extract it again into an empty folder.'
+    }
     $order=$names
 }
-# A fresh Plex6 0.2.16 setup already owns this exact receiver. Record it
-# without replacing it, even on restore. Older setups retain Plex6 0.2.15's
-# original backup through every Digamma TV upgrade.
+$hashes=$version016
+# Keep the first Plex6 receiver through every upgrade. A fresh Plex6
+# 0.2.19 setup already owns the same DLL, so it never needs replacing.
 $beforeReceiver=if ($hasRecord) { Read-Digest $original } else { Read-Digest $targets[$dll] }
-if ($beforeReceiver -notin @($old,$hashes[$dll])) {
+if (!$plexReceivers.ContainsValue($beforeReceiver)) {
     throw 'Unrecognized TV receiver or backup. Check your Plex6 installation.'
 }
-if ($beforeReceiver -eq $old -and $playerHash -eq $player216) {
-    if ($restore) { throw 'This setup originally used Plex6 0.2.15. Restore Plex6 0.2.16 first, then restore Digamma TV.' }
-    if (!$hasRecord) { throw 'Plex6 0.2.16 requires its matching TV receiver. Check the Plex6 installation.' }
+if (!$hasRecord -and $beforeReceiver -ne $plexReceivers[$playerHash]) {
+    throw 'Plex6 requires its matching TV receiver. Check the Plex6 installation.'
+}
+if ($restore -and $beforeReceiver -ne $plexReceivers[$playerHash]) {
+    if ($playerHash -eq $player219) { throw 'Restore Plex6 0.2.19 first, then restore Digamma TV.' }
+    if ($playerHash -eq $player216 -and $beforeReceiver -eq $old) { throw 'Restore Plex6 0.2.16 first, then restore Digamma TV.' }
+    throw 'The original receiver does not match the installed Plex6 player. Check the Plex6 installation before restoring Digamma TV.'
 }
 $upgrade=$false
 $saved=$hashes
@@ -162,7 +175,7 @@ if ($hasRecord) {
         if ($restore -or !$priorVersion) { throw 'Unknown Digamma TV receipt. Use the matching package to restore this installation first.' }
         $upgrade=$true
         $priorHash=Read-Digest $receipt
-        "Upgrade Digamma TV $priorVersion to 0.1.5. Keep the verified original Plex6 receiver backup."
+        "Upgrade Digamma TV $priorVersion to 0.1.6. Keep the verified original Plex6 receiver backup."
     }
 }
 $plan=@()
@@ -180,7 +193,7 @@ foreach ($name in $order) {
     if ($current -eq $wanted) { "Keep $name"; continue }
     if ($wanted -eq '-') { "Archive $target" }
     elseif ($current -eq '-') { "Add $target" }
-    elseif ($restore) { "Restore Plex6 0.2.15 at $target" }
+    elseif ($restore) { "Restore the original Plex6 receiver at $target" }
     elseif ($upgrade) { "Archive the previous file and upgrade $target" }
     else { "Back up the Plex6 receiver and install the combined TV receiver at $target" }
     $plan+=[pscustomobject]@{Name=$name;Target=$target;Source=$source;Wanted=$wanted;Current=$current}

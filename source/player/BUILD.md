@@ -1,6 +1,8 @@
-# Digamma TV 0.1.5 player build
+# Digamma TV 0.1.6 player build
 
-The 0.1.5 package reuses the 0.1.4 player binary. The combined TV prompt
+This release adds a picture preview in the library, native 1:1 scaling and a Shared TV tab. Build and install the matching receiver as well as the player. The tab appears when the focused receiver advertises PTV1. Older receivers keep the two local tabs.
+
+The combined TV prompt
 is implemented in the [VISE plugin](../prompt/README.md) and
 [shared receiver](../receiver/DIGAMMA.md). For installation and restore
 order, see the [release guide](../../README.md#install-or-upgrade).
@@ -39,6 +41,16 @@ embedded as resource 203 from `layouts/wordmark.png`.
 
 ## Tests
 
+The player tests exercise all 13 shared controls, focus loss and separation
+from local picture preferences. To test the shared controls independently
+of emulation, set `$Compiler` to the same x64 compiler path and run these
+commands from the player source directory after building the player.
+
+```powershell
+& $Compiler -std=gnu11 -O2 -Wall -Wextra checks/shared-tv.c -o build/shared-tv.exe
+if ($LASTEXITCODE -eq 0) { .\build\shared-tv.exe }
+```
+
 Each run creates a fresh test directory under the output folder. It checks
 input mapping, frame geometry, PCM delivery, pause, state save and reload,
 resume, focus expiry and VSRF publication using generated homebrew. Tests
@@ -64,10 +76,11 @@ selected game if Quick Resume is available. A plays or resumes as usual.
 The desktop player's saves and preferences are separate.
 
 Press **LT** in the library to open Settings. During play, press **LT** and
-choose **Settings** in Game Tools. **LB / RB** switch between Emulation
-and Picture. Up and Down select rows, Left and Right adjust values, and
-**B** returns. A reset requires two **A** presses and affects just that tab.
-The player saves options in `TV\settings.bin`. Manual slots 1 through 3
+choose **Settings** in Game Tools. **LB / RB** switch between Emulation,
+Picture and Shared TV. Up and Down select rows, Left and Right adjust
+values, and **B** returns. A reset requires two **A** presses and affects
+just that local tab. The receiver saves Shared TV changes for both apps.
+The player saves local options in `TV\settings.bin`. Manual slots 1 through 3
 are separate from Quick Resume. Core preference applies on a fresh start.
 
 One producer owns `digamma_tv.shm` in the runner's directory. The VSRF

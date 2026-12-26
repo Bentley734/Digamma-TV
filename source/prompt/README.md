@@ -1,4 +1,6 @@
-# Digamma TV 0.1.5 prompt and gameplay display
+# Digamma TV 0.1.6 prompt and gameplay display
+
+This release reuses the 0.1.5 prompt binary. The updated player and TV receiver handle Shared TV controls.
 
 **A** plays Digamma and **X** opens Plex6 near a compatible TV, standing or seated. When both apps are available and the receiver handles X, VISE shows one native A action labeled `[X] Watch Plex6  /  Play Digamma`. This keeps both choices visible when a couch interaction leaves room for only one action. Without that agreement, Digamma shows only **Play Digamma** and Plex6 retains its own prompt.
 

@@ -92,6 +92,59 @@ static void check_geometry(int system)
     CHECK(picture[W*H-left-1]==0xffaabbcc && picture[W*H-left]==0xff000000);
 }
 
+// The receiver normally publishes these 13 values and consumes pending
+// requests. Drive the actual controls against a disposable mapped header.
+static void check_shared_tv(void)
+{
+    volatile uint32_t *header=(volatile uint32_t *)reader;
+    volatile uint32_t *actual=header+244/4,*request=header+300/4;
+    const unsigned before[]={0,1,100,1,24,0,0,0,0,0,0,0,0};
+    const unsigned after[]={1,2,110,2,30,1,1,1,1,1,1,1,1};
+    struct options saved=opt;
+    CHECK(!loaded && !ui.page && !quit);
+    tap(LT);
+    CHECK(!ui.shared_available && ui.settings_tab==TAB_EMULATION);
+    tap(LB); CHECK(ui.settings_tab==TAB_PICTURE);
+    for(int i=0;i<TV_OPTION_COUNT;i++) actual[i]=before[i];
+    ++*(volatile uint64_t *)(reader+160);
+    header[240/4]=0x31565450;
+    tap(RB);
+    CHECK(ui.shared_available && ui.settings_tab==TAB_SHARED && ui.settings_count==13);
+    CHECK(!wcscmp(ui.settings_values[TV_FPS],L"24 fps"));
+    for(int i=0;i<TV_OPTION_COUNT;i++){
+        ++*(volatile uint64_t *)(reader+160);
+        CHECK(ui.settings_row==i);
+        if(i==TV_BRIGHT)capture("shared-tv.bgra");
+        if(i==TV_CRT)capture("shared-end.bgra");
+        tap(PAD_A);
+        CHECK(request[i]==after[i]+1 && ui.shared[i]==(int)after[i]);
+        CHECK(!memcmp(&opt,&saved,sizeof opt) && confirm<0 && !header[220/4]);
+        actual[i]=after[i]; request[i]=0;
+        tap(DOWN);
+    }
+    CHECK(ui.settings_row==0);
+    tap(LEFT);tap(LEFT);
+    CHECK(ui.shared[0]==0 && request[0]==1);
+    tap(RB); CHECK(ui.settings_tab==TAB_EMULATION);
+    tap(RB); CHECK(ui.settings_tab==TAB_PICTURE);
+    capture("picture-library.bgra");
+    tap(LEFT); CHECK(opt.scale==SCALE_NATIVE);
+    uint8_t rgba[4]={55,66,77,255};
+    video((struct digamma_video){rgba,1,1,4});
+    int center=(H-1)/2*W+(W-1)/2;
+    CHECK(picture[center]==0xff37424d && picture[center-1]==0xff000000 && picture[center+1]==0xff000000);
+    tap(RIGHT); CHECK(!memcmp(&opt,&saved,sizeof opt));
+    ++*(volatile uint64_t *)(reader+160);
+    tap(RB); CHECK(ui.settings_tab==TAB_SHARED);
+    header[240/4]=0;
+    tap(RIGHT);
+    CHECK(!ui.shared_available && ui.settings_tab==TAB_PICTURE && !request[0]);
+    CHECK(!memcmp(&opt,&saved,sizeof opt));
+    tap(PAD_B);
+    CHECK(!ui.page && !quit);
+    puts("PASS native pixels, live Shared TV tab, all 13 options, local isolation, focus revocation and stale input");
+}
+
 #include "tv_core_options.h"
 static void check_settings(const char *base)
 {
@@ -228,6 +281,7 @@ static void systems(int prefer,const char *base)
     CHECK(paths(base) && !ui.boxart);
     tap(PAD_X);tap(PAD_X);
     check_settings(base);
+    check_shared_tv();
     ui.volume=0;
     puts("PASS library-only artwork toggle, debounce, persistence, invalid choice fallback");
     tap(UP);

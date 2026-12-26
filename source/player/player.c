@@ -54,6 +54,8 @@ static const struct options defaults={3,2,0,2,0, 0,0,100,100,100,100,10,1,1};
 static struct options opt;
 static const unsigned speeds[]={50,75,100,125,150,200};
 static const unsigned intervals[]={0,10,30,60,120};
+// Keep the existing saved index for aspect-preserving Fit. Native is 1:1.
+enum { SCALE_AUTO, SCALE_FIT, SCALE_INTEGER, SCALE_STRETCH, SCALE_NATIVE, SCALE_COUNT };
 static uint8_t palette[2][3][256];
 static int filtered;
 
@@ -61,7 +63,7 @@ static int valid_options(const struct options *p)
 {
     return p->version==defaults.version && p->anti_ghost<=1 && p->speed<_countof(speeds) && p->swap<=1 &&
         p->save_slot>=1 && p->save_slot<=3 &&
-        p->autosave<_countof(intervals) && p->builtin_only<=1 && p->scale<=3 && p->lines<=4 &&
+        p->autosave<_countof(intervals) && p->builtin_only<=1 && p->scale<SCALE_COUNT && p->lines<=4 &&
         p->brightness>=25 && p->brightness<=200 && p->contrast>=50 && p->contrast<=200 &&
         p->saturation<=200 && p->gamma>=50 && p->gamma<=200 && p->warmth<=20;
 }
@@ -302,9 +304,11 @@ static void video(struct digamma_video v)
         v.pitch<4*v.width) return;
     unsigned w=W,h=H;
     unsigned integer=min(W/v.width,H/v.height);
-    if (!opt.scale && loaded && ui.systems[ui.index]>=4) w=H*4/3;
-    else if (opt.scale==2 && integer) { w=integer*v.width; h=integer*v.height; }
-    else if (opt.scale!=3) {
+    int system=ui.count ? ui.systems[ui.index] : ui.section;
+    if (opt.scale==SCALE_AUTO && system>=4) w=H*4/3;
+    else if (opt.scale==SCALE_NATIVE && integer) { w=v.width; h=v.height; }
+    else if (opt.scale==SCALE_INTEGER && integer) { w=integer*v.width; h=integer*v.height; }
+    else if (opt.scale!=SCALE_STRETCH) {
         if (W*v.height>H*v.width) w=(H*v.width+v.height/2)/v.height;
         else h=(W*v.height+v.width/2)/v.width;
     }
@@ -353,6 +357,18 @@ static struct digamma_video current_video(void)
 static int render(void)
 {
     if (loaded) video(current_video());
+    else if (ui.page==2 && ui.settings_tab!=TAB_EMULATION) {
+        // Feed the same scaler and color pipeline as a cartridge without
+        // loading a core or reading any game, save or cover art files.
+        static uint8_t sample[320*240*4];
+        static int cached;
+        int sys=ui.count?ui.systems[ui.index]:ui.section;
+        if (sys<1 || sys>6) sys=3;
+        unsigned w=sys<3?160:sys==3?240:sys==6?320:256;
+        unsigned h=sys<3?144:sys==3?160:sys==4?240:224;
+        if (cached!=sys) { tv_sample(sample,w,h,sys); cached=sys; }
+        video((struct digamma_video){sample,w,h,w*4});
+    }
     if (!running) {
         tv_render(picture,&ui);
         // Text drawn via a GDI DIB can leave zero alpha on an otherwise
@@ -399,8 +415,93 @@ static void change_volume(int step)
 }
 
 enum { RESET_TAB=7 };
+// The receiver owns the shared values. Never serialize them to settings.bin.
+static int refresh_shared(void)
+{
+    int values[TV_OPTION_COUNT];
+    int available=focused && tv_read_options(values);
+    int different=available!=ui.shared_available;
+    if (available && memcmp(values,ui.shared,sizeof values)) {
+        memcpy(ui.shared,values,sizeof values);
+        different|=ui.settings_tab==TAB_SHARED;
+    }
+    ui.shared_available=available;
+    if (!available && ui.settings_tab==TAB_SHARED) {
+        ui.settings_tab=TAB_PICTURE;
+        ui.settings_row=0;
+        different=1;
+    }
+    return different;
+}
+
+static void describe_shared(void)
+{
+    static const wchar_t *names[TV_OPTION_COUNT]={
+        L"Exposure",L"Glow",L"TV brightness",L"Texture resolution",L"Target FPS",
+        L"Picture in picture",L"PiP focus zoom",L"PiP behind menus",L"Hide back of TV",
+        L"Lock nearest TV",L"Power on at launch",L"TV aspect ratio",L"CRT scanlines"
+    };
+    static const wchar_t *tips[TV_OPTION_COUNT]={
+        L"Set exposure on the native TV. Anti-ghosting bypasses HDR in close-up.",
+        L"Set the native TV glow. Anti-ghosting bypasses HDR in close-up.",
+        L"Adjust the whole TV. For game colors only, use the Picture tab.",
+        L"Choose the texture size of the in-world TV.",
+        L"Set the TV frame rate target. Game speed stays the same.",
+        L"Show a second picture and choose its position.",
+        L"Enlarge picture in picture while watching the TV.",
+        L"Set how picture in picture appears behind menus.",
+        L"Show the screen only from the front of the TV.",
+        L"Automatically lock onto the nearest TV.",
+        L"Turn on the TV when the game starts.",
+        L"Change the aspect ratio of the whole TV.",
+        L"Add scanlines across the TV, including its menus."
+    };
+    static const wchar_t *glow[]={L"Off",L"Soft",L"Vivid",L"High"};
+    static const wchar_t *res[]={L"360p",L"540p",L"720p"};
+    static const wchar_t *pip[]={L"Off",L"Top left",L"Top right",L"Bottom left",L"Bottom right",L"Center"};
+    static const wchar_t *menus[]={L"Dim",L"Full",L"Hide"};
+    static const wchar_t *aspect[]={L"Auto",L"16:9",L"4:3",L"21:9",L"Fill"};
+    ui.settings_count=TV_OPTION_COUNT;
+    for(int i=0;i<TV_OPTION_COUNT;i++){
+        ui.settings_labels[i]=names[i];
+        wchar_t *dst=ui.settings_values[i];
+        int v=ui.shared[i];
+        switch(i) {
+        case TV_EV: swprintf(dst,40,L"+%d EV",v); break;
+        case TV_GLOW: wcscpy(dst,glow[v]); break;
+        case TV_BRIGHT: swprintf(dst,40,L"%d%%",v); break;
+        case TV_RES: wcscpy(dst,res[v]); break;
+        case TV_FPS: swprintf(dst,40,L"%d fps",v); break;
+        case TV_PIP: wcscpy(dst,pip[v]); break;
+        case TV_MENUS: wcscpy(dst,menus[v]); break;
+        case TV_ASPECT: wcscpy(dst,aspect[v]); break;
+        default: wcscpy(dst,v?L"On":L"Off"); break;
+        }
+    }
+    wcscpy(ui.settings_hint,ui.settings_row==TV_EV && !ui.shared[TV_GLOW] ?
+           L"Enable Glow below to see exposure changes." : tips[ui.settings_row]);
+    dirty=1;
+}
+
+static void adjust_shared(int row,int dir)
+{
+    static const int fps[]={15,24,30,45,60};
+    static const int counts[TV_OPTION_COUNT]={0,4,0,3,0,6,2,3,2,2,2,5,2};
+    int v=ui.shared[row];
+    if (row==TV_EV) v=max(0,min(5,v+dir));
+    else if (row==TV_BRIGHT) v=max(50,min(300,v+10*dir));
+    else if (row==TV_FPS) {
+        int i=0;
+        while (i<4 && fps[i]<v) ++i;
+        v=fps[(i+dir+5)%5];
+    } else v=(v+dir+counts[row])%counts[row];
+    if (v!=ui.shared[row] && tv_set_option(row,v)) ui.shared[row]=v;
+}
+
 static void describe_settings(void)
 {
+    ui.settings_game=loaded;
+    if (ui.settings_tab==TAB_SHARED) { describe_shared(); return; }
     static const wchar_t *names[2][8]={
         {L"Volume",L"Speed",L"Swap A / B",L"Auto-save",L"Core",L"Anti-ghosting",L"Save slot",L"Reset emulation"},
         {L"Scaling",L"Scanlines",L"Brightness",L"Contrast",L"Saturation",L"Gamma",L"Temperature",L"Reset picture"}
@@ -423,16 +524,16 @@ static void describe_settings(void)
          L"Move left for cooler blues and right for warmer reds.",
          L"Restore the original game colors, automatic scaling and no scanlines."}
     };
-    static const wchar_t *scale_names[]={L"Auto",L"Native",L"Integer",L"Stretch"};
+    static const wchar_t *scale_names[]={L"Auto",L"Fit",L"Integer",L"Stretch",L"Native"};
     static const wchar_t *scale_help[]={
         L"Auto fits handhelds and shows home consoles at 4:3.",
         L"Fit the original pixel proportions to the TV.",
         L"Use whole pixel multiples. Large frames shrink to fit.",
-        L"Fill the entire TV. The original proportions may change."
+        L"Fill the entire TV. The original proportions may change.",
+        L"Show one TV pixel per game pixel. Large frames shrink to fit."
     };
     int tab=ui.settings_tab,row=ui.settings_row;
     ui.settings_count=8;
-    ui.settings_game=loaded;
     for (int i=0;i<ui.settings_count;i++) ui.settings_labels[i]=names[tab][i];
     wchar_t (*v)[40]=ui.settings_values;
     if (tab) {
@@ -466,6 +567,7 @@ static void open_settings(void)
     clear_message();
     ui.page=2;
     ui.settings_tab=ui.settings_row=0;
+    refresh_shared();
     describe_settings();
     release_gate();
 }
@@ -482,14 +584,17 @@ static void settings_action(unsigned press,uint64_t now)
     }
     int n=ui.settings_count,row=ui.settings_row,tab=ui.settings_tab;
     if (press&(LB|RB)) {
-        ui.settings_tab=!tab;
+        int tabs=ui.shared_available?3:2;
+        ui.settings_tab=(tab+tabs+(press&LB?-1:1))%tabs;
         ui.settings_row=0;
     } else if (press&(UP|DOWN)) {
         ui.settings_row=(row+(press&UP ? n-1 : 1))%n;
     } else if (press&(LEFT|RIGHT|PAD_A)) {
         int d=(press&LEFT)?-1:1;
         struct options before=opt;
-        if (row==n-1) {
+        if (tab==TAB_SHARED) {
+            adjust_shared(row,d);
+        } else if (row==n-1) {
             if (press&PAD_A) {
                 if (!confirmed) { confirm=RESET_TAB; confirm_until=now+3600; }
                 else if (tab) {
@@ -506,9 +611,9 @@ static void settings_action(unsigned press,uint64_t now)
             }
         } else if (tab) {
             uint8_t *fields[]={&opt.scale,&opt.lines,&opt.brightness,&opt.contrast,&opt.saturation,&opt.gamma,&opt.warmth};
-            const int low[]={0,0,25,50,0,50,0},high[]={3,4,200,200,200,200,20};
+            const int low[]={0,0,25,50,0,50,0},high[]={SCALE_COUNT-1,4,200,200,200,200,20};
             int value=*fields[row]+d*(row>=2 && row<=5 ? 5 : 1);
-            if (!row) value=(value+4)%4;
+            if (!row) value=(value+SCALE_COUNT)%SCALE_COUNT;
             *fields[row]=(uint8_t)min(high[row],max(low[row],value));
         } else {
             switch (row) {
@@ -627,7 +732,7 @@ static void set_focus(int value)
     if (!value) {
         clear_message();
         if (running) dirty=1; // Publish one final native-only paused frame.
-        if (ui.page==2) describe_settings();
+        if (ui.page==2) { refresh_shared(); describe_settings(); }
     }
     else if (ui.message) notice_until=GetTickCount64()+3700;
     if (!value && running && !freeze()) {
@@ -662,6 +767,11 @@ static unsigned controller(unsigned raw,uint64_t now)
         return raw;
     }
     if (ui.message && now>=notice_until) clear_message();
+    if (ui.page==2 && refresh_shared()) {
+        describe_settings();
+        // Do not apply an input intended for a revoked tab to a local control.
+        if (!ui.shared_available) { release_gate(); return 0; }
+    }
     if (ui.page==2 && confirm==RESET_TAB && now>=confirm_until) {
         clear_message();
         describe_settings();

@@ -16,18 +16,21 @@ enum {
     META = 32, META_SIZE = 32, MIDDLE = 128, FRONT = 136,
     PRODUCER_STATE = 140, PRODUCER_PID = 144, PRODUCER_HEARTBEAT = 152,
     READER_HEARTBEAT = 160, VISIBLE = 176, FOCUS = 180, PUBLISHED = 184,
-    PRODUCER_TAG = 192,
+    PRODUCER_TAG = 192, DGTV_TAG = 0x56544744,
     VIDEO_MODE = 216, EXIT_REQUEST = 220, MOTION_SLOTS = 224,
+    TV_CAPS = 240, TV_ACTUAL = 244, TV_REQUEST = 300, TV_PROTOCOL = 0x31565450,
     DIRTY = 4, LIVE_MS = 3000, INPUT_MS = 500
 };
 _Static_assert(sizeof(void *) == 8 && sizeof(LONG) == 4, "Build for Win64");
+_Static_assert(MOTION_SLOTS+3*4 <= TV_CAPS && TV_ACTUAL+4*TV_OPTION_COUNT <= TV_REQUEST &&
+               TV_REQUEST+4*TV_OPTION_COUNT <= PAGE_BYTES, "Overlapping VSRF header fields");
 
 static struct {
     HANDLE file, mapping;
     uint8_t *base;
     unsigned back;
     uint64_t sequence, last_heartbeat, seen_at;
-    int fault, reader_seen, motion;
+    int fault, reader_seen, motion, options_sent;
 } tv;
 static const wchar_t *error_text = L"";
 
@@ -111,7 +114,7 @@ int tv_open(const wchar_t *dir) {
     swap32(PRODUCER_PID, (LONG)GetCurrentProcessId());
     write64(PRODUCER_HEARTBEAT, GetTickCount64());
     swap32(PRODUCER_STATE, 1);
-    swap32(PRODUCER_TAG, 0x56544744); /* "DGTV" in the reserved header area. */
+    swap32(PRODUCER_TAG, DGTV_TAG);
     swap32(0, 0x46525356); /* "VSRF" last so a concurrently opening reader sees a ready header. */
     error_text = L"";
     return 1;
@@ -139,7 +142,49 @@ static int active(uint64_t timeout_ms) {
     return hb && now - tv.seen_at < timeout_ms && read32(VISIBLE) == 1;
 }
 int tv_connected(void) { return active(LIVE_MS); }
-int tv_focused(void) { return active(INPUT_MS) && read32(FOCUS) == 1; }
+
+// Only the receiver writes the capability and actual values. Each request
+// contains value + 1 so that a zero word always means no pending request.
+static void clear_options(void) {
+    for (unsigned i=0;i<TV_OPTION_COUNT;i++) swap32(TV_REQUEST+4*i,0);
+    tv.options_sent=0;
+}
+static int options_negotiated(void) {
+    return read32(PRODUCER_STATE)==1 && read32(PRODUCER_TAG)==DGTV_TAG &&
+           read32(TV_CAPS)==TV_PROTOCOL;
+}
+int tv_focused(void) {
+    int focus=active(INPUT_MS) && read32(FOCUS)==1;
+    if (tv.options_sent && (!focus || !options_negotiated())) clear_options();
+    return focus;
+}
+
+static const int tv_min[TV_OPTION_COUNT]={0,0,50,0,15,0,0,0,0,0,0,0,0};
+static const int tv_max[TV_OPTION_COUNT]={5,3,300,2,60,5,1,2,1,1,1,4,1};
+static int valid_option(unsigned option, int value) {
+    if (option>=TV_OPTION_COUNT || value<tv_min[option] || value>tv_max[option]) return 0;
+    return option!=TV_FPS || value==15 || value==24 || value==30 || value==45 || value==60;
+}
+int tv_read_options(int *values) {
+    if (!values || !tv_focused() || !options_negotiated()) return 0;
+    int snapshot[TV_OPTION_COUNT];
+    for (unsigned i=0;i<TV_OPTION_COUNT;i++) {
+        int pending=read32(TV_REQUEST+4*i);
+        int value=pending>0 && valid_option(i,pending-1) ? pending-1 : read32(TV_ACTUAL+4*i);
+        snapshot[i]=valid_option(i,value) ? value : tv_min[i];
+    }
+    if (!tv_focused() || !options_negotiated()) return 0;
+    memcpy(values,snapshot,sizeof snapshot);
+    return 1;
+}
+int tv_set_option(unsigned option, int value) {
+    if (!valid_option(option,value) || !tv_focused() || !options_negotiated()) return 0;
+    swap32(TV_REQUEST+4*option,value+1);
+    tv.options_sent=1;
+    if (tv_focused() && options_negotiated()) return 1;
+    clear_options();
+    return 0;
+}
 
 int tv_request_exit(void) {
     if (!tv_focused()) return 0;
@@ -172,6 +217,7 @@ int tv_publish(const uint8_t *packed_opaque_bgra) {
     if (tv.back >= 3 || tv.back == index || previous > 6) {
         tv.fault = 1;
         swap32(PRODUCER_STATE, 0);
+        clear_options();
         swap32(EXIT_REQUEST, 0);
         return fail(L"Invalid shared TV buffer state. Stop the game and restart the TV producer.");
     }
@@ -184,6 +230,7 @@ int tv_publish(const uint8_t *packed_opaque_bgra) {
 void tv_close(void) {
     if (!tv.base) return;
     swap32(PRODUCER_STATE, 0);
+    clear_options();
     swap32(EXIT_REQUEST, 0);
     write64(PRODUCER_HEARTBEAT, 0);
     swap32(PRODUCER_PID, 0);
