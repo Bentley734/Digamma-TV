@@ -1,0 +1,17 @@
+/payload/
+**/build/
+**/target/
+*.shm
+*.sav
+*.srm
+*.state
+*.log
+*.dll
+*.exe
+*.asi
+*.rom
+*.gb*
+*.nes
+*.sfc
+*.smc
+*.gen

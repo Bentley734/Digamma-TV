@@ -1,0 +1,8 @@
+102 RCDATA "layouts/gbc.jpeg"
+105 RCDATA "layouts/snes.jpeg"
+104 RCDATA "layouts/nes.jpeg"
+106 RCDATA "layouts/genesis.jpeg"
+103 RCDATA "layouts/gba.jpeg"
+201 RCDATA "layouts/flamingo.png"
+202 RCDATA "layouts/consoles.png"
+203 RCDATA "layouts/wordmark.png"
